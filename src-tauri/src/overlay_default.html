@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>FluxWire Overlay</title>
+  <style>
+    :root {
+      --font-family: 'Inter', 'Segoe UI', sans-serif;
+      --font-size: 16px;
+      --bg-opacity: 0.88;
+      --card-bg: #0f1117;
+      --text-color: #f1f5f9;
+      --accent-color: #38bdf8;
+      --border-radius: 10px;
+      --emote-size: 26px;
+      --badge-scale: 1;
+    }
+    body {
+      margin: 0; padding: 16px; overflow: hidden;
+      background: transparent;
+      font-family: var(--font-family);
+      font-size: var(--font-size);
+      color: var(--text-color);
+    }
+    #chat { display: flex; flex-direction: column; justify-content: flex-end; height: 95vh; gap: 8px; }
+    .msg {
+      background: color-mix(in srgb, var(--card-bg) calc(var(--bg-opacity) * 100%), transparent);
+      color: var(--text-color);
+      padding: 10px 14px;
+      border-radius: var(--border-radius);
+      border-left: 4px solid var(--accent-color);
+      width: fit-content; max-width: 92%;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.35);
+      animation: slideIn 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+      word-break: break-word; line-height: 1.45; transition: opacity 0.4s ease, transform 0.4s ease;
+    }
+    .msg.fade-out { opacity: 0; transform: translateY(-8px); }
+    .alert-card {
+      background: linear-gradient(135deg, rgba(120, 53, 15, 0.95), rgba(30, 27, 75, 0.95));
+      border-left: 5px solid #f59e0b; color: #fef3c7; padding: 12px 16px;
+      border-radius: var(--border-radius); width: fit-content; max-width: 92%;
+      box-shadow: 0 6px 20px rgba(245, 158, 11, 0.35);
+      animation: slideIn 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .points-card {
+      background: rgba(20, 83, 45, 0.92);
+      border-left: 5px solid #22c55e; color: #dcfce7; padding: 10px 14px;
+      border-radius: var(--border-radius); width: fit-content; max-width: 92%;
+      animation: slideIn 0.25s ease;
+    }
+    .alert-header { font-weight: 800; color: #fbbf24; margin-bottom: 4px; display: flex; align-items: center; gap: 8px; }
+    .alert-amount { background: #f59e0b; color: #090a0f; padding: 2px 8px; border-radius: 6px; font-size: 0.85em; }
+    .platform {
+      font-size: calc(0.72em * var(--badge-scale)); text-transform: uppercase;
+      padding: 2px 6px; border-radius: 4px; margin-right: 6px; font-weight: 800;
+      background: #334155; color: #fff; display: inline-block; vertical-align: middle;
+    }
+    .platform.twitch { background: #9146ff; }
+    .platform.youtube { background: #ef4444; }
+    .platform.vkvideo { background: #0077ff; }
+    .platform.kick { background: #53fc18; color: #090a0f; }
+    .platform.trovo { background: #19d66b; color: #090a0f; }
+    .platform.goodgame { background: #2563eb; }
+    .platform.dlive { background: #ffd300; color: #090a0f; }
+    .platform.odysee { background: #f97316; }
+    .role-badge {
+      font-size: calc(0.68em * var(--badge-scale)); background: #475569; color: #e2e8f0;
+      padding: 1px 5px; border-radius: 4px; margin-right: 4px; font-weight: 700;
+      display: inline-block; vertical-align: middle;
+    }
+    .author { font-weight: 700; margin-right: 6px; }
+    .emote { height: var(--emote-size); vertical-align: middle; margin: -4px 2px 0 2px; display: inline-block; }
+    body.hide-platform .platform { display: none; }
+    body.hide-badges .role-badge { display: none; }
+    @keyframes slideIn { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: translateY(0); } }
+  </style>
+</head>
+<body>
+  <div id="chat"></div>
+  <script>
+    const chat = document.getElementById('chat');
+    let currentTheme = {
+      font_family: "'Inter', 'Segoe UI', sans-serif",
+      font_size: 16, bg_opacity: 0.88, card_bg: "#0f1117", text_color: "#f1f5f9",
+      accent_color: "#38bdf8", border_radius: 10, hide_after_sec: 0,
+      show_platform: true, show_badges: true, emote_size: 26, badge_scale: 1.0
+    };
+
+    function applyTheme(t) {
+      currentTheme = { ...currentTheme, ...t };
+      const r = document.documentElement.style;
+      r.setProperty('--font-family', currentTheme.font_family);
+      r.setProperty('--font-size', currentTheme.font_size + 'px');
+      r.setProperty('--bg-opacity', currentTheme.bg_opacity);
+      r.setProperty('--card-bg', currentTheme.card_bg);
+      r.setProperty('--text-color', currentTheme.text_color);
+      r.setProperty('--accent-color', currentTheme.accent_color);
+      r.setProperty('--border-radius', currentTheme.border_radius + 'px');
+      r.setProperty('--emote-size', currentTheme.emote_size + 'px');
+      r.setProperty('--badge-scale', currentTheme.badge_scale);
+      document.body.classList.toggle('hide-platform', !currentTheme.show_platform);
+      document.body.classList.toggle('hide-badges', !currentTheme.show_badges);
+    }
+
+    function scheduleAutoHide(el) {
+      if (currentTheme.hide_after_sec > 0) {
+        setTimeout(() => {
+          el.classList.add('fade-out');
+          setTimeout(() => el.remove(), 400);
+        }, currentTheme.hide_after_sec * 1000);
+      }
+    }
+
+    function renderMessageContent(container, text, emotes) {
+      const emoteMap = {};
+      (emotes || []).forEach(e => { emoteMap[e.code] = e.url; });
+      text.split(/(\s+)/).forEach(part => {
+        if (emoteMap[part]) {
+          const img = document.createElement('img');
+          img.className = 'emote'; img.src = emoteMap[part]; img.alt = part;
+          container.appendChild(img);
+        } else {
+          container.appendChild(document.createTextNode(part));
+        }
+      });
+    }
+
+    function connect() {
+      const ws = new WebSocket(`ws://${location.host}/ws`);
+      ws.onmessage = (e) => {
+        const data = JSON.parse(e.data);
+        if (data.event_type === 'Theme') {
+          applyTheme(data.payload);
+        } else if (data.event_type === 'Chat') {
+          const m = data.payload;
+          const el = document.createElement('div');
+          el.className = 'msg';
+          el.style.borderLeftColor = m.author.color || currentTheme.accent_color;
+          const badgesHtml = (m.author.badges || []).map(b => `<span class="role-badge">${b}</span>`).join('');
+          el.innerHTML = `<span class="platform ${m.platform}">${m.platform}</span>${badgesHtml}<span class="author" style="color:${m.author.color}">${m.author.display_name}:</span><span class="text"></span>`;
+          renderMessageContent(el.querySelector('.text'), m.text, m.emotes);
+          chat.appendChild(el);
+          scheduleAutoHide(el);
+          if (chat.children.length > 35) chat.removeChild(chat.firstChild);
+        } else if (data.event_type === 'ChannelPoints') {
+          const cp = data.payload;
+          const el = document.createElement('div');
+          el.className = 'points-card';
+          el.innerHTML = `<div>✨ <b>${cp.username}</b> активировал: <b>${cp.reward_title}</b> ${cp.cost > 0 ? `(${cp.cost} бал.)` : ""}</div><div></div>`;
+          el.lastChild.textContent = cp.user_input;
+          chat.appendChild(el);
+          scheduleAutoHide(el);
+          if (chat.children.length > 35) chat.removeChild(chat.firstChild);
+        } else if (data.event_type === 'Alert') {
+          const a = data.payload;
+          const el = document.createElement('div');
+          el.className = 'alert-card';
+          if (a.accent_color) el.style.borderLeftColor = a.accent_color;
+          el.innerHTML = `<div class="alert-header"><span>💰 ${a.username}</span><span class="alert-amount">${a.amount} ${a.currency}</span></div><div class="alert-msg"></div>`;
+          el.querySelector('.alert-msg').textContent = a.message;
+          chat.appendChild(el);
+          scheduleAutoHide(el);
+          if (chat.children.length > 35) chat.removeChild(chat.firstChild);
+        }
+      };
+      ws.onclose = () => setTimeout(connect, 2000);
+    }
+    connect();
+  </script>
+</body>
+</html>

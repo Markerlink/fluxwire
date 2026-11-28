@@ -1,0 +1,115 @@
+name: Release FluxWire (RPM + Windows)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Тег релиза (например v0.3.0)"
+        required: true
+        default: "v0.3.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux-rpm:
+    name: Linux RPM (Fedora / Bazzite)
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:41
+    steps:
+      - name: Установка зависимостей Fedora и Rust
+        run: |
+          dnf install -y --setopt=install_weak_deps=False \
+            git tar gzip curl gcc gcc-c++ make pkg-config \
+            nodejs npm patchelf file rpm-build \
+            openssl-devel gtk3-devel webkit2gtk4.1-devel \
+            librsvg2-devel libappindicator-gtk3-devel libxdo-devel
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Получение исходников
+        uses: actions/checkout@v4
+
+      - name: Установка npm-зависимостей
+        run: npm install
+
+      - name: Сборка RPM-пакета FluxWire
+        run: npm run tauri build -- --bundles rpm
+
+      - name: Сбор артефактов Linux
+        run: |
+          mkdir -p artifacts
+          cp src-tauri/target/release/bundle/rpm/*.rpm artifacts/
+          cp src-tauri/target/release/fluxwire artifacts/fluxwire
+
+      - name: Выгрузка артефактов Linux
+        uses: actions/upload-artifact@v4
+        with:
+          name: fluxwire-linux-rpm
+          path: artifacts/*
+
+  build-windows:
+    name: Windows Installer (NSIS + Portable)
+    runs-on: windows-latest
+    steps:
+      - name: Получение исходников
+        uses: actions/checkout@v4
+
+      - name: Настройка Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Настройка Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Установка npm-зависимостей
+        run: npm install
+
+      - name: Сборка Windows-установщика (NSIS)
+        run: npm run tauri build -- --bundles nsis
+
+      - name: Сбор артефактов Windows
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path artifacts
+          Copy-Item "src-tauri/target/release/bundle/nsis/*.exe" artifacts/
+          Copy-Item "src-tauri/target/release/fluxwire.exe" artifacts/fluxwire-win-x64.exe
+
+      - name: Выгрузка артефактов Windows
+        uses: actions/upload-artifact@v4
+        with:
+          name: fluxwire-windows
+          path: artifacts/*
+
+  publish-release:
+    name: Публикация GitHub Release
+    needs: [build-linux-rpm, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Скачивание всех артефактов
+        uses: actions/download-artifact@v4
+        with:
+          path: release-files
+          merge-multiple: true
+
+      - name: Определение тега релиза
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "name=${{ inputs.release_tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Создание релиза на GitHub
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.name }}
+          name: FluxWire ${{ steps.tag.outputs.name }}
+          generate_release_notes: true
+          files: release-files/*
