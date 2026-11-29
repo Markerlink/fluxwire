@@ -177,6 +177,13 @@ const newAlertAudioUrl = ref("");
 const newAlertDuration = ref(6);
 const newAlertVolume = ref(85);
 const uploadingMedia = ref(false);
+const editingAlertId = ref<string | null>(null);
+const alertsListOpen = ref(true);
+
+function isImageMediaUrl(url?: string): boolean {
+  if (!url) return false;
+  return /\.(gif|webp|png|jpe?g|avif|bmp)(\?|&|$)/i.test(url);
+}
 
 async function uploadAlertMedia(e: Event, kind: "video" | "audio") {
   const input = e.target as HTMLInputElement;
@@ -187,7 +194,8 @@ async function uploadAlertMedia(e: Event, kind: "video" | "audio") {
   try {
     const resp = await fetch(`http://127.0.0.1:9451/upload?name=${encodeURIComponent(file.name)}`, {
       method: "POST",
-      body: file,
+      headers: { "Content-Type": "application/octet-stream" },
+      body: await file.arrayBuffer(),
     });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = await resp.json();
@@ -377,15 +385,55 @@ async function testChannelPoints() {
   });
 }
 
+// === FLUX_ALERT_CRUD_START ===
+function resetAlertForm() {
+  editingAlertId.value = null;
+  newAlertName.value = "Кастомный алерт";
+  newAlertTrigger.value = "command";
+  newAlertMatch.value = "!аларм";
+  newAlertTriggerWords.value = "";
+  newAlertTitle.value = "Алерт от {user}";
+  newAlertMsg.value = "{user} активировал событие!";
+  newAlertColor.value = "#f59e0b";
+  newAlertVideoUrl.value = "";
+  newAlertAudioUrl.value = "";
+  newAlertDuration.value = 6;
+  newAlertVolume.value = 85;
+}
+
+function startEditCustomAlert(rule: CustomAlertRule) {
+  editingAlertId.value = rule.id;
+  newAlertName.value = rule.name || "";
+  newAlertTrigger.value = rule.trigger_type || "command";
+  newAlertMatch.value = rule.match_value || "";
+  newAlertTriggerWords.value = Array.isArray(rule.trigger_words) ? rule.trigger_words.join(", ") : "";
+  newAlertTitle.value = rule.title_template || "";
+  newAlertMsg.value = rule.message_template || "";
+  newAlertColor.value = rule.accent_color || "#f59e0b";
+  newAlertVideoUrl.value = rule.video_url || "";
+  newAlertAudioUrl.value = rule.audio_url || "";
+  newAlertDuration.value = Number(rule.duration_sec) || 6;
+  const rawVol = typeof rule.volume === "number" ? rule.volume : 0.85;
+  newAlertVolume.value = rawVol <= 1 ? Math.round(rawVol * 100) : Math.round(rawVol);
+  statusLog.value = `✏️ Редактирование алерта: ${rule.name}`;
+}
+
+function cancelEditCustomAlert() {
+  resetAlertForm();
+  statusLog.value = "Редактирование алерта отменено";
+}
+
 async function addCustomAlertRule() {
-  if (!newAlertName.value.trim()) return;
+  if (!newAlertName.value.trim()) {
+    statusLog.value = "⚠ Введите название алерта";
+    return;
+  }
   const triggerWords = newAlertTriggerWords.value
     .split(",")
     .map((w) => w.trim())
     .filter(Boolean);
 
-  customAlerts.value.push({
-    id: `${Date.now()}`,
+  const payload = {
     name: newAlertName.value.trim(),
     trigger_type: newAlertTrigger.value,
     match_value: newAlertMatch.value.trim(),
@@ -397,19 +445,52 @@ async function addCustomAlertRule() {
     audio_url: newAlertAudioUrl.value.trim(),
     duration_sec: Math.max(1, Number(newAlertDuration.value) || 6),
     volume: Math.max(0, Math.min(1, (Number(newAlertVolume.value) || 85) / 100)),
+  };
+
+  if (editingAlertId.value) {
+    const idx = customAlerts.value.findIndex((r) => r.id === editingAlertId.value);
+    if (idx !== -1) {
+      customAlerts.value[idx] = {
+        ...customAlerts.value[idx],
+        ...payload,
+      };
+      await invoke("save_custom_alerts", { alerts: customAlerts.value });
+      statusLog.value = `✅ Алерт обновлён: ${payload.name}`;
+      resetAlertForm();
+      return;
+    }
+  }
+
+  customAlerts.value.push({
+    id: `${Date.now()}`,
+    ...payload,
     enabled: true,
   });
   await invoke("save_custom_alerts", { alerts: customAlerts.value });
-  newAlertTriggerWords.value = "";
-  newAlertVideoUrl.value = "";
-  newAlertAudioUrl.value = "";
-  statusLog.value = "✅ Кастомный алерт с медиа и триггерами добавлен";
+  resetAlertForm();
+  statusLog.value = `✅ Алерт добавлен: ${payload.name}`;
+}
+
+async function toggleCustomAlertEnabled(id: string) {
+  const rule = customAlerts.value.find((r) => r.id === id);
+  if (!rule) return;
+  rule.enabled = !rule.enabled;
+  await invoke("save_custom_alerts", { alerts: customAlerts.value });
+  statusLog.value = rule.enabled
+    ? `✅ Алерт включён: ${rule.name}`
+    : `⏸ Алерт отключён: ${rule.name}`;
 }
 
 async function removeCustomAlertRule(id: string) {
+  const target = customAlerts.value.find((r) => r.id === id);
   customAlerts.value = customAlerts.value.filter((r) => r.id !== id);
+  if (editingAlertId.value === id) {
+    resetAlertForm();
+  }
   await invoke("save_custom_alerts", { alerts: customAlerts.value });
+  statusLog.value = target ? `🗑 Алерт удалён: ${target.name}` : "🗑 Алерт удалён";
 }
+// === FLUX_ALERT_CRUD_END ===
 
 async function previewCustomAlert(rule: CustomAlertRule) {
   await invoke("trigger_custom_alert_preview", { rule });
@@ -506,7 +587,7 @@ onMounted(async () => {
       if (feed.value.length > 250) feed.value.shift();
       scrollToBottom();
       if (!isDetachedChat) {
-        if (alert.audio_url || alert.video_url) {
+        if (alert.audio_url || (alert.video_url && !isImageMediaUrl(alert.video_url))) {
           invoke("play_alert_media", {
             audioUrl: alert.audio_url || "",
             videoUrl: alert.video_url || "",
@@ -589,6 +670,16 @@ onMounted(async () => {
     setTimeout(() => { openChatWindow(); }, 350);
   }
 });
+
+async function copyObsUrl(url: string, label: string) {
+  try {
+    await navigator.clipboard.writeText(url);
+    statusLog.value = `📋 Скопировано (${label}): ${url}`;
+  } catch {
+    statusLog.value = `URL (${label}): ${url}`;
+  }
+}
+
 </script>
 
 <template>
@@ -636,8 +727,14 @@ onMounted(async () => {
             <span class="alert-sum">{{ item.data.amount }} {{ item.data.currency }}</span>
           </div>
           <div class="alert-text">{{ item.data.message }}</div>
+          <img
+            v-if="item.data.video_url && isImageMediaUrl(item.data.video_url)"
+            :src="item.data.video_url"
+            class="alert-video-preview"
+            alt="alert media"
+          />
           <video
-            v-if="item.data.video_url"
+            v-else-if="item.data.video_url"
             :src="item.data.video_url"
             autoplay
             muted
@@ -744,16 +841,76 @@ onMounted(async () => {
       </div>
 
       <!-- 4. Баллы канала и свои алерты -->
-      <div v-if="activeTab === 'alerts'" class="tab-panel">
-        <div class="section-title">Тест баллов канала</div>
-        <input v-model="pointsRewardTitle" placeholder="Название награды" />
-        <div class="size-grid">
-          <input type="number" v-model.number="pointsCost" placeholder="Баллы" />
-          <input v-model="pointsUserInput" placeholder="Текст зрителя (для проверки триггеров)" />
+      <div v-if="activeTab === 'alerts'" class="tab-panel alerts-tab-panel">
+        <button
+          type="button"
+          class="section-toggle-btn"
+          @click="alertsListOpen = !alertsListOpen"
+        >
+          <span>{{ alertsListOpen ? "▼" : "▶" }} Правила алертов ({{ customAlerts.length }})</span>
+          <span class="toggle-hint">{{ alertsListOpen ? "Свернуть" : "Открыть" }}</span>
+        </button>
+        <div v-if="alertsListOpen" class="alerts-rules-wrap">
+          <div v-if="customAlerts.length === 0" class="empty-rules-hint">
+            Пока нет правил — создайте первый алерт ниже.
+          </div>
+          <div v-else class="channel-list alerts-rules-list">
+          <div
+            v-for="r in customAlerts"
+            :key="r.id"
+            class="channel-item alert-rule-item" @click="startEditCustomAlert(r)" title="Нажмите, чтобы редактировать правило"
+            :class="{
+              'alert-rule-editing': editingAlertId === r.id,
+              'alert-rule-disabled': !r.enabled,
+            }"
+          >
+            <div class="alert-rule-info">
+              <div class="ch-name">
+                <span class="rule-color-dot" :style="{ background: r.accent_color || '#f59e0b' }"></span>
+                {{ r.name }}
+                <span v-if="r.video_url" class="media-badge" title="Прикреплено видео / GIF">🎬</span>
+                <span v-if="r.audio_url" class="media-badge" title="Прикреплено аудио">🎵</span>
+              </div>
+              <div class="alert-rule-sub">
+                {{ r.match_value || r.trigger_type }}
+                <span v-if="r.trigger_words && r.trigger_words.length" class="trigger-chip">
+                  🏷 {{ r.trigger_words.join(", ") }}
+                </span>
+              </div>
+            </div>
+            <div class="alert-rule-actions">
+              <button
+                type="button" @click.stop="toggleCustomAlertEnabled(r.id)"
+                class="btn-rule-act"
+                :class="r.enabled ? 'btn-toggle-on' : 'btn-toggle-off'"
+                :title="r.enabled ? 'Выключить алерт' : 'Включить алерт'"
+              >
+                {{ r.enabled ? "✓" : "○" }}
+              </button>
+              <button type="button" @click.stop="previewCustomAlert(r)" class="btn-rule-act" title="Тест алерта">▶</button>
+              <button
+                type="button" @click.stop="startEditCustomAlert(r)"
+                class="btn-rule-act btn-edit"
+                title="Редактировать алерт"
+              >
+                ✏️
+              </button>
+              <button
+                type="button" @click.stop="removeCustomAlertRule(r.id)"
+                class="btn-rule-act btn-del"
+                title="Удалить алерт"
+              >
+                🗑
+              </button>
+            </div>
+          </div>
         </div>
-        <button @click="testChannelPoints" class="btn-primary">✨ Тест награды за баллы</button>
 
-        <div class="section-title" style="margin-top: 6px">Создать свой алерт (видео / аудио / триггеры)</div>
+        </div>
+
+        <div class="section-title" style="margin-top: 8px">
+          {{ editingAlertId ? "✏️ Редактировать алерт" : "Создать свой алерт (видео / GIF / аудио / триггеры)" }}
+        </div>
         <input v-model="newAlertName" placeholder="Название алерта (напр. Скример)" />
         <DarkSelect v-model="newAlertTrigger" :options="ALERT_TRIGGER_OPTIONS" />
         <input v-model="newAlertMatch" placeholder="Команда (!аларм) или название награды (можно пусто)" />
@@ -762,15 +919,33 @@ onMounted(async () => {
         <input v-model="newAlertMsg" placeholder="Текст ({user}, {text}, {reward})" />
 
         <div class="media-pick-row">
-          <input v-model="newAlertVideoUrl" placeholder="Видео URL или выберите файл (.mp4/.webm)" />
-          <label class="btn-upload" title="Выбрать видеофайл">
+          <input v-model="newAlertVideoUrl" placeholder="Видео / GIF URL или выберите файл (.mp4/.webm/.gif)" />
+          <button
+            v-if="newAlertVideoUrl"
+            type="button"
+            class="btn-clear-media"
+            title="Убрать видео / GIF"
+            @click="newAlertVideoUrl = ''"
+          >
+            ✕
+          </button>
+          <label class="btn-upload" title="Выбрать видео или GIF">
             🎬
-            <input type="file" accept="video/*" @change="(e) => uploadAlertMedia(e, 'video')" hidden />
+            <input type="file" accept="video/*,image/gif,image/webp,image/png,image/jpeg" @change="(e) => uploadAlertMedia(e, 'video')" hidden />
           </label>
         </div>
 
         <div class="media-pick-row">
           <input v-model="newAlertAudioUrl" placeholder="Аудио URL или выберите файл (.mp3/.wav/.ogg)" />
+          <button
+            v-if="newAlertAudioUrl"
+            type="button"
+            class="btn-clear-media"
+            title="Убрать аудио"
+            @click="newAlertAudioUrl = ''"
+          >
+            ✕
+          </button>
           <label class="btn-upload" title="Выбрать аудиофайл">
             🎵
             <input type="file" accept="audio/*" @change="(e) => uploadAlertMedia(e, 'audio')" hidden />
@@ -792,32 +967,28 @@ onMounted(async () => {
           </label>
         </div>
 
-        <button @click="addCustomAlertRule" :disabled="uploadingMedia" class="btn-gold">
-          {{ uploadingMedia ? "⏳ Загрузка файла..." : "+ Добавить свой алерт" }}
-        </button>
-
-        <div class="section-title">Правила алертов ({{ customAlerts.length }})</div>
-        <div class="channel-list">
-          <div v-for="r in customAlerts" :key="r.id" class="channel-item alert-rule-item">
-            <div class="alert-rule-info">
-              <div class="ch-name">
-                {{ r.name }}
-                <span v-if="r.video_url" class="media-badge" title="Прикреплено видео">🎬</span>
-                <span v-if="r.audio_url" class="media-badge" title="Прикреплено аудио">🎵</span>
-              </div>
-              <div class="alert-rule-sub">
-                {{ r.match_value || r.trigger_type }}
-                <span v-if="r.trigger_words && r.trigger_words.length" class="trigger-chip">
-                  🏷 {{ r.trigger_words.join(", ") }}
-                </span>
-              </div>
-            </div>
-            <div style="display:flex;gap:4px">
-              <button @click="previewCustomAlert(r)" class="btn-secondary-sm" title="Тест алерта">▶</button>
-              <button @click="removeCustomAlertRule(r.id)" class="btn-remove" title="Удалить">×</button>
-            </div>
-          </div>
+        <div class="edit-actions-row">
+          <button @click="addCustomAlertRule" :disabled="uploadingMedia" class="btn-gold" style="flex:1">
+            {{
+              uploadingMedia
+                ? "⏳ Загрузка файла..."
+                : editingAlertId
+                  ? "💾 Сохранить изменения"
+                  : "+ Добавить свой алерт"
+            }}
+          </button>
+          <button v-if="editingAlertId" type="button" @click="cancelEditCustomAlert" class="btn-cancel-edit">
+            Отмена
+          </button>
         </div>
+
+        <div class="section-title" style="margin-top: 8px">Тест баллов канала</div>
+        <input v-model="pointsRewardTitle" placeholder="Название награды" />
+        <div class="size-grid">
+          <input type="number" v-model.number="pointsCost" placeholder="Баллы" />
+          <input v-model="pointsUserInput" placeholder="Текст зрителя (для проверки триггеров)" />
+        </div>
+        <button @click="testChannelPoints" class="btn-primary">✨ Тест награды за баллы</button>
       </div>
 
       <!-- 5. Настройки окон, прозрачности и фильтра -->
@@ -863,8 +1034,16 @@ onMounted(async () => {
       </div>
 
       <div class="obs-card">
-        <div class="obs-label">OBS Browser Source:</div>
-        <code>http://127.0.0.1:9450/overlay</code>
+        <div class="obs-links-box">
+          <div class="obs-row" @click="copyObsUrl('http://127.0.0.1:9450/chat', 'OBS Чат')" title="Нажмите, чтобы скопировать">
+            <span class="obs-tag">💬 Чат:</span>
+            <code>http://127.0.0.1:9450/chat</code>
+          </div>
+          <div class="obs-row" @click="copyObsUrl('http://127.0.0.1:9450/alerts', 'OBS Алерты')" title="Нажмите, чтобы скопировать">
+            <span class="obs-tag">🔔 Алерты:</span>
+            <code>http://127.0.0.1:9450/alerts</code>
+          </div>
+        </div>
         <div class="status-line">{{ statusLog }}</div>
       </div>
     </aside>
@@ -909,8 +1088,14 @@ onMounted(async () => {
               <span class="alert-service">{{ item.data.service }}</span>
             </div>
             <div class="alert-text">{{ item.data.message }}</div>
+          <img
+            v-if="item.data.video_url && isImageMediaUrl(item.data.video_url)"
+            :src="item.data.video_url"
+            class="alert-video-preview"
+            alt="alert media"
+          />
           <video
-            v-if="item.data.video_url"
+            v-else-if="item.data.video_url"
             :src="item.data.video_url"
             autoplay
             muted
@@ -1079,4 +1264,115 @@ select, input[type="text"], input[type="password"], input[type="number"], textar
   border: 1px solid rgba(251, 191, 36, 0.45); display: block;
 }
 .alert-audio-tag { margin-top: 4px; font-size: 0.74rem; color: #fde68a; opacity: 0.9; }
+
+.obs-links-box { display: flex; flex-direction: column; gap: 4px; margin-bottom: 4px; }
+.obs-row {
+  display: flex; align-items: center; gap: 6px; cursor: pointer;
+  padding: 3px 6px; border-radius: 5px; background: rgba(15, 23, 42, 0.7);
+  border: 1px solid #1e293b; font-size: 0.72rem;
+}
+.obs-row:hover { border-color: #38bdf8; }
+.obs-tag { color: #94a3b8; font-weight: 700; white-space: nowrap; }
+.obs-row code { color: #38bdf8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.alerts-tab-panel { overflow-y: auto; padding-right: 2px; }
+.alerts-rules-list { max-height: 210px; overflow-y: auto; }
+.empty-rules-hint { font-size: 0.76rem; color: #94a3b8; padding: 6px 2px; }
+.rule-color-dot {
+  display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+  margin-right: 5px; vertical-align: middle;
+}
+.alert-rule-editing {
+  border-color: #38bdf8 !important;
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.45);
+  background: rgba(14, 165, 233, 0.12) !important;
+}
+.alert-rule-disabled { opacity: 0.52; }
+.alert-rule-actions { display: flex; gap: 4px; flex-shrink: 0; }
+.btn-rule-act {
+  width: 26px; height: 26px; padding: 0; border-radius: 6px;
+  border: 1px solid #253b63; background: #0d172a; color: #e2e8f0;
+  cursor: pointer; font-size: 0.78rem;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.btn-rule-act:hover { border-color: #38bdf8; background: #142544; }
+.btn-toggle-on { color: #4ade80; border-color: rgba(74, 222, 128, 0.45); }
+.btn-toggle-off { color: #94a3b8; }
+.btn-edit:hover { border-color: #fbbf24; }
+.btn-del:hover { border-color: #ef4444; background: rgba(239, 68, 68, 0.22); }
+.btn-clear-media {
+  width: 28px; height: 32px; border-radius: 6px; flex-shrink: 0;
+  border: 1px solid #475569; background: #1e293b; color: #f87171;
+  cursor: pointer; font-size: 0.8rem;
+}
+.btn-clear-media:hover { border-color: #ef4444; background: rgba(239, 68, 68, 0.2); }
+.edit-actions-row { display: flex; gap: 6px; align-items: center; }
+.btn-cancel-edit {
+  padding: 8px 12px; border-radius: 7px; border: 1px solid #334155;
+  background: #1e293b; color: #e2e8f0; cursor: pointer; font-size: 0.8rem; font-weight: 700;
+}
+.btn-cancel-edit:hover { border-color: #94a3b8; }
+
+.alerts-tab-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+  position: relative;
+  z-index: 2;
+}
+.alerts-tab-panel > * {
+  flex-shrink: 0;
+}
+.section-toggle-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid #253b63;
+  background: #0d172a;
+  color: #e2e8f0;
+  font-size: 0.78rem;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.section-toggle-btn:hover {
+  border-color: #38bdf8;
+  background: #132340;
+}
+.toggle-hint {
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: #7dd3fc;
+  text-transform: none;
+}
+.alerts-rules-wrap {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+}
+.alerts-rules-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  flex-shrink: 0;
+}
+.alert-rule-item {
+  cursor: pointer;
+  pointer-events: auto;
+  flex-shrink: 0;
+}
+.alert-rule-item:hover {
+  border-color: #38bdf8;
+}
 </style>

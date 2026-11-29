@@ -1,6 +1,6 @@
 [package]
 name = "fluxwire"
-version = "0.1.0"
+version = "0.3.1"
 description = "FluxWire — Multistream Chat & Overlay Engine"
 authors = ["FluxWire"]
 edition = "2021"

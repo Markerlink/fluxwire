@@ -34,7 +34,7 @@ impl MediaPlayer {
     pub async fn play(&self, audio_url: String, video_url: String, volume: f32) {
         let raw_source = if !audio_url.trim().is_empty() {
             audio_url.trim().to_string()
-        } else if !video_url.trim().is_empty() {
+        } else if !video_url.trim().is_empty() && !is_image_file(video_url.trim()) {
             video_url.trim().to_string()
         } else {
             return;
@@ -235,14 +235,16 @@ async fn handle_connection(mut stream: TcpStream) -> std::io::Result<()> {
     let header_end = loop {
         let n = stream.read(&mut tmp).await?;
         if n == 0 {
-            return Ok(());
+            let _ = stream.flush().await;
+        return Ok(());
         }
         buf.extend_from_slice(&tmp[..n]);
         if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
             break pos;
         }
         if buf.len() > 65536 {
-            return Ok(());
+            let _ = stream.flush().await;
+        return Ok(());
         }
     };
 
@@ -269,8 +271,9 @@ async fn handle_connection(mut stream: TcpStream) -> std::io::Result<()> {
     }
 
     if method == "OPTIONS" {
-        let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: *\r\nContent-Length: 0\r\n\r\n";
+        let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: *\r\nContent-Length: 0\r\n\r\n";
         stream.write_all(resp.as_bytes()).await?;
+        let _ = stream.flush().await;
         return Ok(());
     }
 
@@ -279,9 +282,10 @@ async fn handle_connection(mut stream: TcpStream) -> std::io::Result<()> {
     if method == "POST" && path == "/upload" {
         const MAX_SIZE: usize = 150 * 1024 * 1024;
         if content_length == 0 || content_length > MAX_SIZE {
-            let resp = "HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 0\r\n\r\n";
+            let resp = "HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
             stream.write_all(resp.as_bytes()).await?;
-            return Ok(());
+            let _ = stream.flush().await;
+        return Ok(());
         }
 
         let mut body = buf[header_end + 4..].to_vec();
@@ -308,15 +312,16 @@ async fn handle_connection(mut stream: TcpStream) -> std::io::Result<()> {
             let url = format!("http://127.0.0.1:{}/file?name={}", MEDIA_PORT, saved_name);
             let json = format!(r#"{{"url":"{}","filename":"{}"}}"#, url, saved_name);
             let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\n\r\n{}",
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
                 json.len(),
                 json
             );
             stream.write_all(resp.as_bytes()).await?;
         } else {
-            let resp = "HTTP/1.1 500 Internal Server Error\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 0\r\n\r\n";
+            let resp = "HTTP/1.1 500 Internal Server Error\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
             stream.write_all(resp.as_bytes()).await?;
         }
+        let _ = stream.flush().await;
         return Ok(());
     }
 
@@ -324,9 +329,10 @@ async fn handle_connection(mut stream: TcpStream) -> std::io::Result<()> {
         let name = match query_param(query, "name").and_then(|n| safe_basename(&n)) {
             Some(n) => n,
             None => {
-                let resp = "HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 0\r\n\r\n";
+                let resp = "HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
                 stream.write_all(resp.as_bytes()).await?;
-                return Ok(());
+                let _ = stream.flush().await;
+        return Ok(());
             }
         };
 
@@ -334,16 +340,17 @@ async fn handle_connection(mut stream: TcpStream) -> std::io::Result<()> {
         let mut file = match tokio::fs::File::open(&file_path).await {
             Ok(f) => f,
             Err(_) => {
-                let resp = "HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 0\r\n\r\n";
+                let resp = "HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
                 stream.write_all(resp.as_bytes()).await?;
-                return Ok(());
+                let _ = stream.flush().await;
+        return Ok(());
             }
         };
 
         let file_len = file.metadata().await?.len();
         let mime = guess_mime(&name);
 
-        let (status_line, start, end) = if let Some(rh) = range_header {
+        let (status_line, start, end) = if let Some(rh) = range_header.filter(|_| !is_image_file(&name)) {
             if let Some((s, e)) = parse_byte_range(&rh, file_len) {
                 ("HTTP/1.1 206 Partial Content", s, e)
             } else {
@@ -355,7 +362,7 @@ async fn handle_connection(mut stream: TcpStream) -> std::io::Result<()> {
 
         let send_len = if file_len == 0 { 0 } else { end - start + 1 };
         let mut resp_hdr = format!(
-            "{}\r\nContent-Type: {}\r\nAccept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\n",
+            "{}\r\nContent-Type: {}\r\nAccept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\nContent-Length: {}\r\n",
             status_line, mime, send_len
         );
         if status_line.contains("206") {
@@ -378,10 +385,11 @@ async fn handle_connection(mut stream: TcpStream) -> std::io::Result<()> {
                 remaining -= n as u64;
             }
         }
+        let _ = stream.flush().await;
         return Ok(());
     }
 
-    let resp = "HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 0\r\n\r\n";
+    let resp = "HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
     stream.write_all(resp.as_bytes()).await?;
     Ok(())
 }
@@ -441,7 +449,16 @@ fn sanitize_upload_name(name: &str) -> String {
         .collect();
     let trimmed = cleaned.trim_matches('.');
     if trimmed.is_empty() {
-        "alert_media.bin".into()
+        return "alert_media.bin".into();
+    }
+    if trimmed.len() <= 80 {
+        return trimmed.to_string();
+    }
+    if let Some((stem, ext)) = trimmed.rsplit_once('.') {
+        let ext_clean: String = ext.chars().take(12).collect();
+        let stem_limit = 80usize.saturating_sub(ext_clean.len() + 1);
+        let stem_clean: String = stem.chars().take(stem_limit).collect();
+        format!("{}.{}", stem_clean, ext_clean)
     } else {
         trimmed.chars().take(80).collect()
     }
@@ -467,6 +484,22 @@ fn parse_byte_range(header: &str, file_len: u64) -> Option<(u64, u64)> {
     }
 }
 
+fn is_image_file(url: &str) -> bool {
+    let target = url
+        .split("name=")
+        .nth(1)
+        .and_then(|s| s.split('&').next())
+        .unwrap_or_else(|| url.split('?').next().unwrap_or(url));
+    let lower = target.to_ascii_lowercase();
+    lower.ends_with(".gif")
+        || lower.ends_with(".webp")
+        || lower.ends_with(".png")
+        || lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+        || lower.ends_with(".avif")
+        || lower.ends_with(".bmp")
+}
+
 fn guess_mime(name: &str) -> &'static str {
     let lower = name.to_ascii_lowercase();
     if lower.ends_with(".mp4") || lower.ends_with(".m4v") {
@@ -489,6 +522,14 @@ fn guess_mime(name: &str) -> &'static str {
         "audio/mp4"
     } else if lower.ends_with(".gif") {
         "image/gif"
+    } else if lower.ends_with(".webp") {
+        "image/webp"
+    } else if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lower.ends_with(".avif") {
+        "image/avif"
     } else {
         "application/octet-stream"
     }
