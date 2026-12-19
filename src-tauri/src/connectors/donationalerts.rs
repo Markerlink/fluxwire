@@ -25,7 +25,7 @@ pub async fn start_donationalerts_listener(raw_token: String, tx: broadcast::Sen
         if let Ok((ws_stream, _)) = connect_async(ws_url).await {
             let (mut write, mut read) = ws_stream.split();
             let auth_packet = format!("42[\"add-user\",{}]", json!({ "token": token, "type": "minor" }));
-            let _ = write.send(Message::Text(auth_packet.into())).await;
+            let _ = write.send(Message::Text(auth_packet)).await;
             let _ = tx.send(FluxEvent::Status(PlatformStatus { platform: Platform::System, connected: true, info: "DonationAlerts подключен".into() }));
 
             let mut ping = tokio::time::interval(tokio::time::Duration::from_secs(20));

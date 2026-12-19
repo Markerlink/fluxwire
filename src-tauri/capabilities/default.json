@@ -2,7 +2,10 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default permissions for FluxWire",
-  "windows": ["main", "chat-window"],
+  "windows": [
+    "main",
+    "chat-window"
+  ],
   "permissions": [
     "core:default",
     "core:window:allow-create",
@@ -10,6 +13,11 @@
     "core:window:allow-set-always-on-top",
     "core:window:allow-show",
     "core:window:allow-set-focus",
-    "opener:default"
+    "opener:default",
+    "core:window:allow-set-ignore-cursor-events",
+    "core:window:allow-set-decorations",
+    "global-shortcut:allow-register",
+    "global-shortcut:allow-unregister",
+    "global-shortcut:allow-is-registered"
   ]
 }

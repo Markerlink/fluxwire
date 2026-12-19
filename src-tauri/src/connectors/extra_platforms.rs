@@ -194,7 +194,7 @@ pub async fn start_streamelements_listener(jwt: String, tx: broadcast::Sender<Fl
         if let Ok((ws_stream, _)) = connect_async(ws_url).await {
             let (mut write, mut read) = ws_stream.split();
             let auth = format!("42[\"authenticate\",{}]", json!({ "method": "jwt", "token": token }));
-            let _ = write.send(Message::Text(auth.into())).await;
+            let _ = write.send(Message::Text(auth)).await;
             let _ = tx.send(FluxEvent::Status(PlatformStatus { platform: Platform::System, connected: true, info: "StreamElements подключен".into() }));
 
             while let Some(Ok(Message::Text(raw))) = read.next().await {

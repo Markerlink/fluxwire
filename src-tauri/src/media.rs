@@ -534,3 +534,9 @@ fn guess_mime(name: &str) -> &'static str {
         "application/octet-stream"
     }
 }
+
+impl Default for MediaPlayer {
+    fn default() -> Self {
+        Self::new()
+    }
+}

@@ -148,6 +148,9 @@ const dynamicStyleVars = computed(() => {
     "--chat-emote-size": `${t.emote_size}px`,
     "--chat-badge-scale": `${t.badge_scale}`,
     "--win-opacity": `${windowOpacity.value}`,
+    "--chat-win-bg-opacity": `${isChatWindow ? chatBgOpacity.value : 1}`,
+    "--chat-msg-opacity": `${isChatWindow ? chatMsgOpacity.value : 1}`,
+    "--chat-online-opacity": `${isChatWindow ? chatOnlineOpacity.value : 1}`,
   };
 });
 
@@ -290,6 +293,7 @@ function spawnChatWindow() {
     width: Number(chatWidth.value) || 420,
     height: Number(chatHeight.value) || 620,
     alwaysOnTop: chatAlwaysOnTop.value,
+    transparent: true,
   });
   chatWin.once("tauri://error", (e) => { statusLog.value = `Ошибка окна чата: ${JSON.stringify(e)}`; });
 }
@@ -680,6 +684,124 @@ async function copyObsUrl(url: string, label: string) {
   }
 }
 
+
+function getChannelViewers(ch: any): number | null {
+  if (!ch || typeof ch !== "object") return null;
+  const raw =
+    ch.viewers ??
+    ch.viewerCount ??
+    ch.viewer_count ??
+    ch.concurrentViewers ??
+    ch.concurrent_viewers ??
+    ch.online ??
+    ch.stats?.viewers ??
+    ch.stats?.viewer_count ??
+    null;
+  if (raw === null || raw === undefined || raw === "") return null;
+  const num = Number(raw);
+  return Number.isFinite(num) ? num : null;
+}
+
+function formatViewerCount(ch: any): string {
+  const n = getChannelViewers(ch);
+  if (n === null) return "—";
+  return new Intl.NumberFormat("ru-RU").format(n);
+}
+
+function shouldShowLikes(ch: any): boolean {
+  const platform = String(ch?.platform ?? ch?.provider ?? ch?.service ?? "").toLowerCase();
+  return platform !== "twitch";
+}
+
+import { getCurrentWebviewWindow as __fwGetWin } from "@tauri-apps/api/webviewWindow";
+import { invoke as __fwInvoke } from "@tauri-apps/api/core";
+import { listen as __fwListen, type UnlistenFn as __fwUnlisten } from "@tauri-apps/api/event";
+import { ref as __fwRef, onMounted as __fwOnMounted, onUnmounted as __fwOnUnmounted, watch as __fwWatch } from "vue";
+
+let __fwLabel = "main";
+try { __fwLabel = __fwGetWin().label; } catch {}
+const isChatWindow = __fwLabel === "chat-window";
+const CHAT_LAYERS_KEY = "fluxwire.chat_layers.v1";
+function loadChatLayers() {
+  try {
+    const raw = localStorage.getItem(CHAT_LAYERS_KEY);
+    if (!raw) return { bg: 0.35, msg: 0.95, online: 1 };
+    const p = JSON.parse(raw);
+    const c = (v: unknown, d: number) => Math.min(1, Math.max(0, Number.isFinite(Number(v)) ? Number(v) : d));
+    return { bg: c(p.bg, 0.35), msg: c(p.msg, 0.95), online: c(p.online, 1) };
+  } catch { return { bg: 0.35, msg: 0.95, online: 1 }; }
+}
+const __initLayers = loadChatLayers();
+const chatBgOpacity = __fwRef(__initLayers.bg);
+const chatMsgOpacity = __fwRef(__initLayers.msg);
+const chatOnlineOpacity = __fwRef(__initLayers.online);
+__fwWatch([chatBgOpacity, chatMsgOpacity, chatOnlineOpacity], () => {
+  saveChatLayers();
+});
+function saveChatLayers() {
+  try {
+    localStorage.setItem(CHAT_LAYERS_KEY, JSON.stringify({
+      bg: chatBgOpacity.value,
+      msg: chatMsgOpacity.value,
+      online: chatOnlineOpacity.value,
+    }));
+  } catch {}
+}
+
+const chatTransparent = __fwRef(isChatWindow);
+const clickThrough = __fwRef(false);
+const clickThroughShortcut = __fwRef("Alt+Shift+C");
+const clickThroughStatus = __fwRef("");
+let __fwUnlistenFn: __fwUnlisten | null = null;
+
+__fwWatch(chatTransparent, (val) => {
+  document.documentElement.classList.toggle("fw-chat-transparent", isChatWindow && val);
+}, { immediate: true });
+
+async function setClickThroughMode(enabled: boolean) {
+  if (!isChatWindow) return;
+  try {
+    clickThrough.value = await __fwInvoke<boolean>("set_chat_clickthrough", { enabled });
+    clickThroughStatus.value = clickThrough.value ? "Click-through: ON" : "Click-through: OFF";
+  } catch (e) {
+    clickThroughStatus.value = String(e);
+  }
+}
+
+async function applyClickThroughShortcut() {
+  if (!isChatWindow) return;
+  const shortcutStr = clickThroughShortcut.value.trim();
+  if (!shortcutStr) return;
+  try {
+    await __fwInvoke("register_clickthrough_shortcut", { shortcutStr });
+    clickThroughStatus.value = `Hotkey: ${shortcutStr}`;
+  } catch (e) {
+    clickThroughStatus.value = String(e);
+  }
+}
+
+__fwOnMounted(async () => {
+  if (!isChatWindow) return;
+  try {
+    clickThrough.value = await __fwInvoke<boolean>("get_chat_clickthrough");
+    await applyClickThroughShortcut();
+  } catch (e) {
+    clickThroughStatus.value = String(e);
+  }
+  try {
+    __fwUnlistenFn = await __fwListen<boolean>("clickthrough-changed", (ev) => {
+      clickThrough.value = Boolean(ev.payload);
+      clickThroughStatus.value = clickThrough.value ? "Click-through: ON" : "Click-through: OFF";
+    });
+  } catch {}
+});
+
+__fwOnUnmounted(() => {
+  __fwUnlistenFn?.();
+  __fwUnlistenFn = null;
+  document.documentElement.classList.remove("fw-chat-transparent");
+});
+
 </script>
 
 <template>
@@ -696,8 +818,8 @@ async function copyObsUrl(url: string, label: string) {
         <div v-for="item in perPlatformStats" :key="item.key" class="platform-stat-chip">
           <span class="platform-tag" :class="item.platform">{{ item.platform }}</span>
           <span class="stat-channel">{{ item.channel }}</span>
-          <span class="stat-val">👁 <b>{{ item.viewers !== null ? item.viewers : "—" }}</b></span>
-          <span class="stat-val">👍 <b>{{ item.likes !== null ? item.likes : "—" }}</b></span>
+          <span class="stat-val">👁 <b>{{ formatViewerCount(item) }}</b></span>
+          <span v-if="shouldShowLikes(item)" class="stat-val">👍 <b>{{ item.likes !== null ? item.likes : "—" }}</b></span>
         </div>
       </div>
     </header>
@@ -709,7 +831,26 @@ async function copyObsUrl(url: string, label: string) {
           <span v-if="chatTheme.show_platform" class="platform-tag custom-badge" :class="item.data.platform">{{ item.data.platform }}</span>
           <template v-if="chatTheme.show_badges">
             <span v-for="b in item.data.author.badges" :key="b" class="role-badge custom-badge">{{ b }}</span>
-          </template>
+          
+<div v-if="isChatWindow" class="fw-overlay-controls">
+  <label class="fw-ctrl-item">
+    <input type="checkbox" v-model="chatTransparent" />
+    <span>Прозрачность</span>
+  </label>
+  <button type="button" class="fw-ctrl-btn" @click="setClickThroughMode(!clickThrough)">
+    {{ clickThrough ? "Выкл. сквозные клики" : "Вкл. сквозные клики" }}
+  </button>
+  <input
+    v-model="clickThroughShortcut"
+    class="fw-ctrl-input"
+    placeholder="Alt+Shift+C"
+    @keydown.enter.prevent="applyClickThroughShortcut"
+  />
+  <button type="button" class="fw-ctrl-btn" @click="applyClickThroughShortcut">Хоткей</button>
+  <span v-if="clickThroughStatus" class="fw-ctrl-status">{{ clickThroughStatus }}</span>
+</div>
+
+</template>
           <span class="author" :style="{ color: item.data.author.color }">{{ item.data.author.display_name }}:</span>
           <span class="text">
             <template v-for="(tok, idx) in tokenizeMessage(item.data)" :key="idx">
@@ -1055,8 +1196,8 @@ async function copyObsUrl(url: string, label: string) {
           <div v-for="item in perPlatformStats" :key="item.key" class="platform-stat-chip">
             <span class="platform-tag" :class="item.platform">{{ item.platform }}</span>
             <span class="stat-channel">{{ item.channel }}</span>
-            <span class="stat-val">👁 <b>{{ item.viewers !== null ? item.viewers : "—" }}</b></span>
-            <span class="stat-val">👍 <b>{{ item.likes !== null ? item.likes : "—" }}</b></span>
+            <span class="stat-val">👁 <b>{{ formatViewerCount(item) }}</b></span>
+            <span v-if="shouldShowLikes(item)" class="stat-val">👍 <b>{{ item.likes !== null ? item.likes : "—" }}</b></span>
           </div>
         </div>
         <button @click="triggerTestStats" class="btn-secondary-sm">Тест метрик</button>
@@ -1121,8 +1262,8 @@ async function copyObsUrl(url: string, label: string) {
 body { background: #0b0d13; color: #e2e8f0; font-family: 'Inter', sans-serif; overflow: hidden; }
 .layout { display: flex; height: 100vh; width: 100vw; opacity: var(--win-opacity, 1); }
 
-.detached-chat { display: flex; flex-direction: column; height: 100vh; width: 100vw; background: #0b0d13; opacity: var(--win-opacity, 1); }
-.detached-header { display: flex; align-items: center; padding: 7px 10px; background: #131620; border-bottom: 1px solid #222736; }
+.detached-chat { display: flex; flex-direction: column; height: 100vh; width: 100vw; background: rgba(11, 13, 19, var(--chat-win-bg-opacity, 0.35)); }
+.detached-header { display: flex; align-items: center; padding: 7px 10px; background: rgba(19, 22, 32, var(--chat-online-opacity, 1)); opacity: var(--chat-online-opacity, 1); border-bottom: 1px solid #222736; }
 .detached-chat.compact .chat-feed { padding: 8px; gap: 4px; }
 .detached-chat.compact .msg-row { padding: 5px 8px; }
 
@@ -1196,6 +1337,7 @@ select, input[type="text"], input[type="password"], input[type="number"], textar
 
 .msg-row {
   background: color-mix(in srgb, var(--chat-card-bg, #131620) calc(var(--chat-bg-opacity, 0.94) * 100%), transparent);
+  opacity: var(--chat-msg-opacity, 1);
   padding: 8px 11px; border-radius: var(--chat-radius, 8px); border-left: 3px solid var(--chat-accent-color, #38bdf8);
   line-height: 1.45; word-break: break-word;
 }
@@ -1375,4 +1517,46 @@ select, input[type="text"], input[type="password"], input[type="number"], textar
 .alert-rule-item:hover {
   border-color: #38bdf8;
 }
+</style>
+
+
+<style>
+html.fw-chat-transparent,
+html.fw-chat-transparent body,
+html.fw-chat-transparent #app {
+  background: transparent;
+}
+.fw-overlay-controls {
+  position: fixed;
+  right: 10px;
+  bottom: 10px;
+  z-index: 9999;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(15, 17, 24, 0.82);
+  color: #e6e8f0;
+  font-size: 12px;
+}
+.fw-ctrl-item { display: inline-flex; gap: 4px; align-items: center; }
+.fw-ctrl-btn {
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.1);
+  color: inherit;
+  cursor: pointer;
+}
+.fw-ctrl-input {
+  width: 110px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(0, 0, 0, 0.35);
+  color: inherit;
+}
+.fw-ctrl-status { opacity: 0.85; }
 </style>

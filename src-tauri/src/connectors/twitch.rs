@@ -89,8 +89,8 @@ fn extract_tag_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
 }
 
 fn parse_twitch_line(line: &str, channel: &str) -> Option<(ChatMessage, Option<ChannelPointsEvent>)> {
-    let (tags_str, rest) = if line.starts_with('@') {
-        let mut parts = line[1..].splitn(2, ' ');
+    let (tags_str, rest) = if let Some(stripped) = line.strip_prefix('@') {
+        let mut parts = stripped.splitn(2, ' ');
         (parts.next()?, parts.next()?)
     } else { ("", line) };
 

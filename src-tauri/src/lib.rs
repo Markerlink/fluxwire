@@ -54,6 +54,9 @@ pub struct AppState {
     pub window_opacity: Arc<RwLock<f32>>,
 }
 
+#[allow(clippy::type_complexity)]
+type PlatformRunner = fn(String, broadcast::Sender<FluxEvent>) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+
 fn spawn_platform_worker(
     platform: &str,
     channel: &str,
@@ -180,7 +183,7 @@ fn spawn_donation_workers(
     filter: Arc<RwLock<ChatFilter>>,
 ) -> Vec<JoinHandle<()>> {
     let mut handles = Vec::new();
-    let wrap_and_run = |fut_fn: fn(String, broadcast::Sender<FluxEvent>) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>, token: String| -> JoinHandle<()> {
+    let wrap_and_run = |fut_fn: PlatformRunner, token: String| -> JoinHandle<()> {
         let outer_tx = tx.clone();
         let f_ref = filter.clone();
         tauri::async_runtime::spawn(async move {
@@ -584,6 +587,101 @@ async fn send_test_message(state: State<'_, AppState>, text: String) -> Result<(
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+use tauri::Manager;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+
+#[derive(Default)]
+struct ClickthroughState {
+    enabled: bool,
+    current_shortcut: Option<String>,
+}
+
+fn apply_chat_clickthrough(app: &AppHandle, enabled: bool) -> Result<(), String> {
+    let window = app
+        .get_webview_window("chat-window")
+
+        .ok_or_else(|| "Окно чата не найдено".to_string())?;
+
+    window
+        .set_ignore_cursor_events(enabled)
+        .map_err(|e| format!("set_ignore_cursor_events error: {e}"))?;
+
+    let _ = app.emit("clickthrough-changed", enabled);
+    Ok(())
+}
+
+#[tauri::command]
+fn set_chat_clickthrough(
+    app: AppHandle,
+    state: State<'_, Arc<std::sync::Mutex<ClickthroughState>>>,
+    enabled: bool,
+) -> Result<bool, String> {
+    apply_chat_clickthrough(&app, enabled)?;
+    if let Ok(mut guard) = state.lock() {
+        guard.enabled = enabled;
+    }
+    Ok(enabled)
+}
+
+#[tauri::command]
+fn get_chat_clickthrough(state: State<'_, Arc<std::sync::Mutex<ClickthroughState>>>) -> bool {
+    state.lock().map(|g| g.enabled).unwrap_or(false)
+}
+
+#[tauri::command]
+fn register_clickthrough_shortcut(
+    app: AppHandle,
+    state: State<'_, Arc<std::sync::Mutex<ClickthroughState>>>,
+    shortcut_str: String,
+) -> Result<(), String> {
+    let parsed: Shortcut = shortcut_str
+        .trim()
+        .parse()
+        .map_err(|e| format!("Неверный формат хоткея '{shortcut_str}': {e}"))?;
+
+    let mut guard = state.lock().map_err(|_| "Mutex poison".to_string())?;
+
+    if let Some(prev) = guard.current_shortcut.take() {
+        if let Ok(prev_sc) = prev.trim().parse::<Shortcut>() {
+            let _ = app.global_shortcut().unregister(prev_sc);
+        }
+    }
+
+    let state_arc = Arc::clone(&state);
+    app.global_shortcut()
+        .on_shortcut(parsed, move |app_handle, _shortcut, event| {
+            if event.state() == ShortcutState::Pressed {
+                let next_enabled = {
+                    let mut st = match state_arc.lock() {
+                        Ok(g) => g,
+                        Err(_) => return,
+                    };
+                    st.enabled = !st.enabled;
+                    st.enabled
+                };
+                let _ = apply_chat_clickthrough(app_handle, next_enabled);
+            }
+        })
+        .map_err(|e| format!("Не удалось зарегистрировать хоткей: {e}"))?;
+
+    guard.current_shortcut = Some(shortcut_str);
+    Ok(())
+}
+
+
+#[tauri::command]
+fn set_window_opacity(app: tauri::AppHandle, label: String, opacity: f64) -> Result<(), String> {
+    let clamped = opacity.clamp(0.0, 1.0);
+    let win = app
+        .get_webview_window(&label)
+        .ok_or_else(|| format!("Окно {label} не найдено"))?;
+
+    let alpha = (clamped * 255.0).round() as u8;
+    win.set_background_color(Some(tauri::webview::Color(0, 0, 0, alpha)))
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 pub fn run() {
     let saved_cfg = load_config();
     let (event_tx, _) = broadcast::channel::<FluxEvent>(512);
@@ -622,6 +720,8 @@ pub fn run() {
 
     tauri::async_runtime::spawn(async { media::start_media_server().await; });
     tauri::Builder::default()
+        .manage(Arc::new(std::sync::Mutex::new(ClickthroughState::default())))
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .manage(AppState {
             event_tx: event_tx.clone(),
@@ -682,6 +782,10 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            set_window_opacity,
+            set_chat_clickthrough,
+            get_chat_clickthrough,
+            register_clickthrough_shortcut,
             get_initial_state, connect_channel, disconnect_channel,
             get_themes, update_overlay_theme, update_chat_theme,
             get_donations_config, save_donations_config,

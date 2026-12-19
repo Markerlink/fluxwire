@@ -218,3 +218,9 @@ fn urlencoding_simple(s: &str) -> String {
     }
     out
 }
+
+impl Default for TtsEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}

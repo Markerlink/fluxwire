@@ -83,7 +83,7 @@ pub async fn start_vkvideo_listener(channel_input: String, tx: broadcast::Sender
     }));
 
     loop {
-        if tick % 5 == 0 { poll_vk_stream_stats(&client, &slug, &tx).await; }
+        if tick.is_multiple_of(5) { poll_vk_stream_stats(&client, &slug, &tx).await; }
         tick += 1;
 
         let url_primary = format!("https://api.live.vkvideo.ru/v1/blog/{}/public_video_stream/chat?limit=25", slug);
